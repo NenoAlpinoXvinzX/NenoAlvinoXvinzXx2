@@ -1,0 +1,640 @@
+/* ===== gradle.properties ===== */
+org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+org.gradle.parallel=true
+org.gradle.caching=true
+android.useAndroidX=true
+android.nonTransitiveRClass=true
+kotlin.code.style=official
+
+
+/* ===== gradle/wrapper/gradle-wrapper.properties ===== */
+distributionBase=GRADLE_USER_HOME
+distributionPath=wrapper/dists
+distributionUrl=https\://services.gradle.org/distributions/gradle-8.7-bin.zip
+networkTimeout=10000
+validateDistributionUrl=true
+zipStoreBase=GRADLE_USER_HOME
+zipStorePath=wrapper/dists
+
+
+/* ===== .gitignore ===== */
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+*.jks
+*.keystore
+
+
+/* ===== README.md ===== */
+# Toy Story 3 Complete Edition Launcher (Lite Edition)
+
+Launcher Android ringan untuk menjalankan Toy Story 3 Complete Edition lewat Box64 + Wine.
+Ditujukan untuk perangkat RAM 4 GB: Snapdragon 662 (Adreno 610) dan Helio G80 (Mali-G52).
+
+## Spesifikasi
+
+| Item | Nilai |
+| --- | --- |
+| Bahasa | Kotlin + C++ (JNI/NDK) |
+| ABI | arm64-v8a |
+| minSdk / targetSdk | 26 / 34 |
+| UI | ViewBinding, XML (tanpa Compose) |
+| Release | R8 minify + shrinkResources |
+
+## Struktur repo
+
+    .
+    ├── build.gradle.kts
+    ├── settings.gradle.kts
+    ├── gradle.properties
+    ├── gradle/wrapper/gradle-wrapper.properties
+    ├── build.sh
+    └── app/
+        ├── build.gradle.kts
+        ├── proguard-rules.pro
+        └── src/main/
+            ├── AndroidManifest.xml
+            ├── assets/                 runtime + driver (tidak di-commit)
+            ├── cpp/                    CMakeLists.txt, native-lib.cpp
+            ├── java/com/nenoalvino/toystory3lite/
+            │   ├── MainActivity.kt
+            │   ├── GameActivity.kt
+            │   ├── NativeBridge.kt
+            │   └── VirtualControllerView.kt
+            └── res/                    layout, values, drawable
+
+## Aset yang harus kamu isi sendiri
+
+    app/src/main/assets/
+    ├── menu_bg.png
+    ├── runtime/bin/tar
+    ├── runtime/box64_wine_lite.tar.xz
+    └── turnip/libvulkan_freedreno.so + freedreno_icd.aarch64.json
+
+Aset biner tidak disertakan karena ukurannya besar dan hak distribusinya bukan milik repo ini.
+
+## Build
+
+    ./gradlew :app:assembleDebug
+    ./gradlew :app:assembleRelease
+
+APK hasil build ada di app/build/outputs/apk/.
+
+## Catatan
+
+- Izin MANAGE_EXTERNAL_STORAGE diperlukan untuk membaca folder game di penyimpanan bersama.
+- Nama kelas NativeBridge dan VirtualControllerView dikecualikan dari R8 (lihat proguard-rules.pro).
+- Proyek penggemar untuk pemakaian pribadi, tidak berafiliasi dengan Disney/Pixar.
+
+
+/* ===== build.sh ===== */
+#!/usr/bin/env bash
+# Build + pasang Toy Story 3 Lite di perangkat arm64.
+set -euo pipefail
+
+MODE=${1:-debug}
+
+case "${MODE}" in
+  release) TASK=":app:assembleRelease" ;;
+  *)       TASK=":app:assembleDebug" ;;
+esac
+
+echo "==> Build: ${TASK}"
+./gradlew "${TASK}"
+
+APK=$(find app/build/outputs/apk -name "*.apk" | head -n 1)
+echo "==> APK: ${APK}"
+
+if command -v adb >/dev/null 2>&1; then
+  echo "==> Pasang ke perangkat"
+  adb install -r "${APK}"
+  echo "==> Ikuti log runtime (Ctrl+C untuk berhenti)"
+  adb logcat -s TS3Lite:V AndroidRuntime:E
+else
+  echo "adb tidak ditemukan. Pasang APK secara manual."
+fi
+
+
+/* ===== settings.gradle.kts ===== */
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = "ToyStory3Lite"
+include(":app")
+
+
+/* ===== build.gradle.kts ===== */
+// Root build file
+plugins {
+    id("com.android.application") version "8.5.2" apply false
+    id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+}
+
+
+/* ===== app/build.gradle.kts ===== */
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "com.nenoalvino.toystory3lite"
+    compileSdk = 34
+    ndkVersion = "26.1.10909125"
+
+    defaultConfig {
+        applicationId = "com.nenoalvino.toystory3lite"
+        minSdk = 26
+        targetSdk = 34
+        versionCode = 1
+        versionName = "1.0-lite"
+
+        // Hanya arm64-v8a: Snapdragon 662 dan Helio G80 sama-sama 64-bit.
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
+
+        externalNativeBuild {
+            cmake {
+                cppFlags += listOf("-std=c++17", "-O2", "-ffunction-sections", "-fdata-sections")
+                arguments += listOf("-DANDROID_STL=c++_shared")
+            }
+        }
+    }
+
+    buildFeatures {
+        viewBinding = true
+        buildConfig = true
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+        debug {
+            isMinifyEnabled = false
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // android:extractNativeLibs="true" di manifest butuh paket legacy.
+            useLegacyPackaging = true
+        }
+        resources {
+            excludes += setOf("META-INF/*.kotlin_module", "META-INF/DEPENDENCIES")
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+}
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("androidx.documentfile:documentfile:1.0.1")
+}
+
+
+/* ===== app/proguard-rules.pro ===== */
+# JNI: nama kelas dan method native tidak boleh diubah.
+-keep class com.nenoalvino.toystory3lite.NativeBridge { *; }
+-keepclasseswithmembernames class * {
+    native <methods>;
+}
+
+# ViewBinding dipakai lewat refleksi nama layout.
+-keep class com.nenoalvino.toystory3lite.databinding.** { *; }
+
+# VirtualControllerView di-inflate dari XML.
+-keep class com.nenoalvino.toystory3lite.VirtualControllerView { *; }
+
+
+/* ===== app/src/main/AndroidManifest.xml ===== */
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <uses-feature
+        android:glEsVersion="0x00030000"
+        android:required="true" />
+    <uses-feature
+        android:name="android.hardware.gamepad"
+        android:required="false" />
+
+    <application
+        android:allowBackup="false"
+        android:extractNativeLibs="true"
+        android:hardwareAccelerated="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:largeHeap="true"
+        android:requestLegacyExternalStorage="true"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:supportsRtl="false"
+        android:theme="@style/Theme.ToyStory3Lite">
+
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|uiMode|smallestScreenSize"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="landscape"
+            android:theme="@style/Theme.ToyStory3Lite.Fullscreen">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".GameActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|uiMode|smallestScreenSize"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:screenOrientation="landscape"
+            android:theme="@style/Theme.ToyStory3Lite.Fullscreen" />
+    </application>
+</manifest>
+
+
+/* ===== app/src/main/cpp/CMakeLists.txt ===== */
+cmake_minimum_required(VERSION 3.22.1)
+project(ts3lite LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+add_library(ts3lite SHARED native-lib.cpp)
+
+find_library(log-lib log)
+find_library(android-lib android)
+
+target_link_libraries(ts3lite PRIVATE ${log-lib} ${android-lib})
+
+target_compile_options(ts3lite PRIVATE
+        -O2
+        -fvisibility=hidden
+        -ffunction-sections
+        -fdata-sections
+        -Wall)
+
+target_link_options(ts3lite PRIVATE -Wl,--gc-sections)
+
+
+/* ===== app/src/main/cpp/native-lib.cpp ===== */
+#include <jni.h>
+#include <android/asset_manager.h>
+#include <android/asset_manager_jni.h>
+#include <android/native_window_jni.h>
+#include <android/log.h>
+#include <malloc.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <thread>
+#include <vector>
+
+#define LOG_TAG "TS3Lite"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+
+namespace {
+
+// 32 KB per pembacaan: cukup untuk streaming, tidak menahan RAM saat ekstraksi.
+const size_t CHUNK = 32 * 1024;
+
+ANativeWindow *g_window = nullptr;
+int g_input_fd = -1;
+
+struct InputEvent {
+    int type;
+    int code;
+    float value;
+};
+
+std::string toStd(JNIEnv *env, jstring value) {
+    if (value == nullptr) return std::string();
+    const char *chars = env->GetStringUTFChars(value, nullptr);
+    std::string out = (chars == nullptr) ? "" : chars;
+    if (chars != nullptr) env->ReleaseStringUTFChars(value, chars);
+    return out;
+}
+
+bool copyAsset(AAssetManager *mgr, const std::string &name, const std::string &dest, mode_t mode) {
+    AAsset *asset = AAssetManager_open(mgr, name.c_str(), AASSET_MODE_STREAMING);
+    if (asset == nullptr) {
+        LOGE("asset tidak ditemukan: %s", name.c_str());
+        return false;
+    }
+    FILE *out = fopen(dest.c_str(), "wb");
+    if (out == nullptr) {
+        AAsset_close(asset);
+        return false;
+    }
+    std::vector<char> buffer(CHUNK);
+    int readBytes = 0;
+    bool ok = true;
+    while ((readBytes = AAsset_read(asset, buffer.data(), buffer.size())) > 0) {
+        if (fwrite(buffer.data(), 1, static_cast<size_t>(readBytes), out) != static_cast<size_t>(readBytes)) {
+            ok = false;
+            break;
+        }
+    }
+    fclose(out);
+    AAsset_close(asset);
+    chmod(dest.c_str(), mode);
+    return ok;
+}
+
+bool pumpAsset(AAssetManager *mgr, const std::string &name, int fd) {
+    AAsset *asset = AAssetManager_open(mgr, name.c_str(), AASSET_MODE_STREAMING);
+    if (asset == nullptr) return false;
+    std::vector<char> buffer(CHUNK);
+    int readBytes = 0;
+    bool ok = true;
+    while ((readBytes = AAsset_read(asset, buffer.data(), buffer.size())) > 0) {
+        size_t sent = 0;
+        while (sent < static_cast<size_t>(readBytes)) {
+            ssize_t written = write(fd, buffer.data() + sent, static_cast<size_t>(readBytes) - sent);
+            if (written <= 0) {
+                ok = false;
+                break;
+            }
+            sent += static_cast<size_t>(written);
+        }
+        if (!ok) break;
+    }
+    AAsset_close(asset);
+    return ok;
+}
+
+std::vector<std::string> collectEnv(JNIEnv *env, jobjectArray array) {
+    std::vector<std::string> out;
+    jsize count = env->GetArrayLength(array);
+    for (jsize i = 0; i < count; i++) {
+        jstring item = static_cast<jstring>(env->GetObjectArrayElement(array, i));
+        out.push_back(toStd(env, item));
+        env->DeleteLocalRef(item);
+    }
+    return out;
+}
+
+}  // namespace
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_nenoalvino_toystory3lite_NativeBridge_extractRuntime(
+        JNIEnv *env, jobject thiz, jobject assets, jstring archiveName,
+        jstring destDir, jobject listener) {
+    signal(SIGPIPE, SIG_IGN);
+
+    AAssetManager *mgr = AAssetManager_fromJava(env, assets);
+    if (mgr == nullptr) return JNI_FALSE;
+
+    const std::string archive = toStd(env, archiveName);
+    const std::string dest = toStd(env, destDir);
+    mkdir(dest.c_str(), 0755);
+
+    const std::string binDir = dest + "/.bin";
+    mkdir(binDir.c_str(), 0755);
+    const std::string tarPath = binDir + "/tar";
+    if (!copyAsset(mgr, "runtime/bin/tar", tarPath, 0755)) {
+        LOGE("binari tar tidak bisa disiapkan");
+        return JNI_FALSE;
+    }
+
+    jclass listenerClass = nullptr;
+    jmethodID onProgress = nullptr;
+    if (listener != nullptr) {
+        listenerClass = env->GetObjectClass(listener);
+        onProgress = env->GetMethodID(listenerClass, "onProgress", "(Ljava/lang/String;I)V");
+    }
+
+    int inPipe[2];
+    int errPipe[2];
+    if (pipe(inPipe) != 0 || pipe(errPipe) != 0) return JNI_FALSE;
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        dup2(inPipe[0], STDIN_FILENO);
+        dup2(errPipe[1], STDERR_FILENO);
+        close(inPipe[1]);
+        close(errPipe[0]);
+        execl(tarPath.c_str(), "tar", "-x", "-v", "-J", "-f", "-", "-C", dest.c_str(),
+              static_cast<char *>(nullptr));
+        _exit(127);
+    }
+    if (pid < 0) return JNI_FALSE;
+
+    close(inPipe[0]);
+    close(errPipe[1]);
+
+    std::thread feeder([&]() {
+        pumpAsset(mgr, archive, inPipe[1]);
+        close(inPipe[1]);
+    });
+
+    char line[512];
+    std::string pending;
+    int files = 0;
+    ssize_t got = 0;
+    while ((got = read(errPipe[0], line, sizeof(line) - 1)) > 0) {
+        line[got] = 0;
+        pending.append(line, static_cast<size_t>(got));
+        size_t cut = 0;
+        while ((cut = pending.find(10)) != std::string::npos) {
+            std::string entry = pending.substr(0, cut);
+            pending.erase(0, cut + 1);
+            if (entry.empty()) continue;
+            files++;
+            if (onProgress != nullptr) {
+                jstring message = env->NewStringUTF(entry.c_str());
+                env->CallVoidMethod(listener, onProgress, message, files);
+                env->DeleteLocalRef(message);
+            }
+        }
+    }
+    close(errPipe[0]);
+    feeder.join();
+
+    int status = 0;
+    waitpid(pid, &status, 0);
+    bool success = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    LOGI("ekstraksi selesai: %d entri, status %d", files, status);
+    return success ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_nenoalvino_toystory3lite_NativeBridge_writeDxvkConfig(
+        JNIEnv *env, jobject thiz, jstring path, jint compilerThreads) {
+    const std::string target = toStd(env, path);
+    FILE *file = fopen(target.c_str(), "wb");
+    if (file == nullptr) return JNI_FALSE;
+
+    char number[16];
+    snprintf(number, sizeof(number), "%d", static_cast<int>(compilerThreads));
+
+    fputs("d3d9.maxFrameLatency = 1", file);
+    fputc(10, file);
+    fputs("d3d9.presentInterval = 0", file);
+    fputc(10, file);
+    fputs("d3d9.numBackBuffers = 2", file);
+    fputc(10, file);
+    fputs("dxvk.numCompilerThreads = ", file);
+    fputs(number, file);
+    fputc(10, file);
+    fputs("d3d9.textureMemory = 256", file);
+    fputc(10, file);
+    fputs("dxgi.maxFrameLatency = 1", file);
+    fputc(10, file);
+
+    fclose(file);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_com_nenoalvino_toystory3lite_NativeBridge_buildEnv(
+        JNIEnv *env, jobject thiz, jint profile, jint width, jint height, jstring rootDir) {
+    const std::string root = toStd(env, rootDir);
+    const std::string usr = root + "/usr";
+    const std::string prefix = usr + "/prefix";
+    const std::string resolution = std::to_string(width) + "x" + std::to_string(height);
+
+    std::vector<std::string> vars = {
+            "BOX64_DYNAREC=1",
+            "BOX64_DYNAREC_BIGBLOCK=2",
+            "BOX64_DYNAREC_STRONGMEM=0",
+            "BOX64_DYNAREC_SAFEFLAGS=0",
+            "BOX64_DYNAREC_FASTNAN=1",
+            "BOX64_DYNAREC_FASTROUND=1",
+            "BOX64_NOBANNER=1",
+            "WINEESYNC=1",
+            "DXVK_STATE_CACHE=1",
+            "WINEPREFIX=" + prefix,
+            "HOME=" + root,
+            "TMPDIR=" + usr + "/tmp",
+            "PATH=" + usr + "/bin:" + usr + "/usr/bin:/system/bin",
+            "LD_LIBRARY_PATH=" + usr + "/lib:" + usr + "/lib/wine/x86_64-unix",
+            "DXVK_CONFIG_FILE=" + root + "/dxvk.conf",
+            "TS3_RESOLUTION=" + resolution,
+            "TS3_PROFILE=" + std::to_string(static_cast<int>(profile)),
+    };
+
+    if (profile == 1) {
+        // Snapdragon 662 / Adreno 610: Turnip + DXVK.
+        vars.push_back("MESA_VK_WSI_PRESENT_MODE=immediate");
+        vars.push_back("TU_DEBUG=noconform");
+        vars.push_back("VK_ICD_FILENAMES=" + usr + "/share/vulkan/icd.d/freedreno_icd.aarch64.json");
+        vars.push_back("MESA_LOADER_DRIVER_OVERRIDE=zink");
+    } else {
+        // Helio G80 / Mali-G52: WineD3D lewat OpenGL (VirGL/Vortek).
+        vars.push_back("WINEDLLOVERRIDES=d3d9,d3d10core,d3d11=n,b");
+        vars.push_back("MESA_GL_VERSION_OVERRIDE=4.5");
+        vars.push_back("MESA_GLSL_VERSION_OVERRIDE=450");
+        vars.push_back("GALLIUM_HUD=fps");
+        vars.push_back("MESA_VK_WSI_PRESENT_MODE=mailbox");
+        vars.push_back("MESA_LOADER_DRIVER_OVERRIDE=zink");
+    }
+
+    jclass stringClass = env->FindClass("java/lang/String");
+    jobjectArray out = env->NewObjectArray(static_cast<jsize>(vars.size()), stringClass, nullptr);
+    for (size_t i = 0; i < vars.size(); i++) {
+        jstring item = env->NewStringUTF(vars[i].c_str());
+        env->SetObjectArrayElement(out, static_cast<jsize>(i), item);
+        env->DeleteLocalRef(item);
+    }
+    return out;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_nenoalvino_toystory3lite_NativeBridge_openInputPipe(
+        JNIEnv *env, jobject thiz, jstring path) {
+    const std::string target = toStd(env, path);
+    if (g_input_fd >= 0) close(g_input_fd);
+    g_input_fd = open(target.c_str(), O_WRONLY | O_NONBLOCK);
+    return g_input_fd >= 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_nenoalvino_toystory3lite_NativeBridge_pushInput(
+        JNIEnv *env, jobject thiz, jint type, jint code, jfloat value) {
+    if (g_input_fd < 0) return JNI_FALSE;
+    InputEvent event{static_cast<int>(type), static_cast<int>(code), static_cast<float>(value)};
+    ssize_t written = write(g_input_fd, &event, sizeof(InputEvent));
+    return written == static_cast<ssize_t>(sizeof(InputEvent)) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_nenoalvino_toystory3lite_NativeBridge_startGame(
+        JNIEnv *env, jobject thiz, jstring rootDir, jstring workDir, jstring exeName,
+        jint width, jint height, jobjectArray envArray) {
+    const std::string root = toStd(env, rootDir);
+    const std::string work = toStd(env, workDir);
+    const std::string exe = toStd(env, exeName);
+    const std::string box64 = root + "/usr/bin/box64";
+    const std::string desktop = "/desktop=TS3," + std::to_string(width) + "x" + std::to_string(height);
+    std::vector<std::string> envVars = collectEnv(env, envArray);
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        for (const std::string &kv : envVars) {
+            size_t eq = kv.find('=');
+            if (eq != std::string::npos) {
+                setenv(kv.substr(0, eq
